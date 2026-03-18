@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Gesture Controlled Particles</title>
+<style>
+body { margin: 0; overflow: hidden; background: #000; font-family: sans-serif; }
+#canvas-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+/* Hidden video element for MediaPipe processing */
+#input_video { display: none; }
+#ui {
+position: absolute;
+bottom: 20px;
+left: 20px;
+color: white;
+background: rgba(0,0,0,0.5);
+padding: 15px;
+border-radius: 8px;
+pointer-events: none;
+}
+.gesture-hint { font-weight: bold; color: #00ffcc; }
+</style>
+</head>
+<body>
+
+<video id="input_video"></video>
+<div id="canvas-container"></div>
+
+<div id="ui">
+<div id="status">Loading AI Models...</div>
+<p>🖐️ <b>Open Palm:</b> Expand Particles</p>
+<p>✊ <b>Closed Fist:</b> Change Color</p>
+<p>☝️ <b>Point Index:</b> Attract Particles</p>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+<script>
+const videoElement = document.getElementById('input_video');
+const statusText = document.getElementById('status');
+
+// --- THREE.JS SETUP ---
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+// Create Particles
+const particleCount = 8000;
+const geometry = new THREE.BufferGeometry();
+const positions = new Float32Array(particleCount * 3);
+const velocities = new Float32Array(particleCount * 3);
+const colors = new Float32Array(particleCount * 3);
+
+for (let i = 0; i < particleCount; i++) {
+positions[i * 3] = (Math.random() - 0.5) * 10;
+positions[i * 3 + 1] = (Math.random() - 0.5) * 10;
+positions[i * 3 + 2] = (Math.random() - 0.5) * 10;
+
+colors[i * 3] = Math.random();
+colors[i * 3 + 1] = Math.random();
+colors[i * 3 + 2] = 1.0;
+}
+
+geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+const material = new THREE.PointsMaterial({
+size: 0.04,
+vertexColors: true,
+blending: THREE.AdditiveBlending,
+transparent: true
+});
+
+const particleSystem = new THREE.Points(geometry, material);
+scene.add(particleSystem);
+camera.position.z = 12;
+
+// --- GESTURE STATE ---
+let targetX = 0, targetY = 0;
+let isHandPresent = false;
+let gestureType = 'idle'; // idle, attract, expand
+
+// --- MEDIAPIPE SETUP ---
+function onResults(results) {
+if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+isHandPresent = true;
+statusText.innerText = "Hand Detected";
+const hand = results.multiHandLandmarks[0];
+
+// Map index finger tip (landmark 8) to Three.js coordinates
+targetX = (hand[8].x - 0.5) * -25; // Inverted for mirror effect
+targetY = (hand[8].y - 0.5) * -15;
+
+// Simple Gesture Detection Logic
+const distanceThumbIndex = Math.hypot(hand[4].x - hand[8].x, hand[4].y - hand[8].y);
+const isFist = hand[8].y > hand[5].y && hand[12].y > hand[9].y;
+
+if (isFist) {
+gestureType = 'colorChange';
+} else if (distanceThumbIndex > 0.15) {
+gestureType = 'expand';
+} else {
+gestureType = 'attract';
+}
+} else {
+isHandPresent = false;
+statusText.innerText = "Searching for Hand...";
+}
+}
+
+const hands = new Hands({
+locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+});
+
+hands.setOptions({
+maxNumHands: 1,
+modelComplexity: 1,
+minDetectionConfidence: 0.5,
+minTrackingConfidence: 0.5
+});
+hands.onResults(onResults);
+
+const cameraFeed = new Camera(videoElement, {
+onFrame: async () => {
+await hands.send({image: videoElement});
+},
+width: 640,
+height: 480
+});
+cameraFeed.start();
+
+// --- ANIMATION LOOP ---
+function animate() {
+requestAnimationFrame(animate);
+
+const posArray = geometry.attributes.position.array;
+const colArray = geometry.attributes.color.array;
+
+for (let i = 0; i < particleCount; i++) {
+const ix = i * 3, iy = i * 3 + 1, iz = i * 3 + 2;
+
+if (isHandPresent) {
+if (gestureType === 'attract') {
+// Move towards finger
+posArray[ix] += (targetX - posArray[ix]) * 0.02;
+posArray[iy] += (targetY - posArray[iy]) * 0.02;
+} else if (gestureType === 'expand') {
+// Push away from finger
+const dx = posArray[ix] - targetX;
+const dy = posArray[iy] - targetY;
+posArray[ix] += dx * 0.01;
+posArray[iy] += dy * 0.01;
+} else if (gestureType === 'colorChange') {
+// Change color to random hues
+colArray[ix] = Math.sin(Date.now() * 0.001 + i);
+}
+}
+
+// Add small drift/gravity
+posArray[iy] -= 0.005;
+if (posArray[iy] < -10) posArray[iy] = 10;
+}
+
+geometry.attributes.position.needsUpdate = true;
+geometry.attributes.color.needsUpdate = true;
+particleSystem.rotation.y += 0.001;
+
+renderer.render(scene, camera);
+}
+
+window.addEventListener('resize', () => {
+camera.aspect = window.innerWidth / window.innerHeight;
+camera.updateProjectionMatrix();
+renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+animate();
+</script>
+</body>
+</html>
